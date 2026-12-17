@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ChatBridge Translate Agent — Live Demo</title>
+<style>
+  body{font-family:system-ui,-apple-system,"Segoe UI",sans-serif;margin:0;background:#0f172a;color:#e2e8f0}
+  main{max-width:760px;margin:0 auto;padding:48px 20px}
+  h1{font-size:32px;margin:0 0 8px} .sub{color:#94a3b8;margin:0 0 32px}
+  .card{background:#1e293b;border:1px solid #334155;border-radius:14px;padding:20px;margin:16px 0}
+  .card h2{font-size:17px;margin:0 0 10px;color:#7dd3fc}
+  code{background:#0f172a;padding:2px 7px;border-radius:6px;color:#fbbf24}
+  .chat p{margin:8px 0;line-height:1.55} .who{color:#94a3b8;font-size:13px}
+  .cta{display:inline-block;margin-top:10px;background:#0284c7;color:#fff;text-decoration:none;
+       padding:11px 20px;border-radius:10px;font-weight:600}
+</style>
+</head>
+<body>
+<main>
+  <h1>ChatBridge Translate Agent</h1>
+  <p class="sub">A hireable Fetch.ai agent for overseas sellers and customer-service
+  teams. It reads customer messages in any language, translates them, and drafts
+  the reply — right inside ASI:One chat.</p>
+
+  <div class="card">
+    <h2>1 · Language detection</h2>
+    <p>Send <code>detect: &lt;text&gt;</code> and get the language plus a confidence score.</p>
+  </div>
+  <div class="card">
+    <h2>2 · Message translation</h2>
+    <p>Send <code>translate to Spanish: &lt;text&gt;</code> — 16 languages supported.</p>
+  </div>
+  <div class="card">
+    <h2>3 · Reply drafting</h2>
+    <p>Send <code>draft reply in Portuguese: &lt;customer message&gt;</code> and get a
+    polite, ready-to-send support reply.</p>
+  </div>
+
+  <div class="card chat">
+    <h2>See it work</h2>
+    <p><span class="who">Customer message (pasted into ASI:One):</span><br>
+    Hola, ¿cuándo llega mi pedido? Llevo una semana esperando.</p>
+    <p><span class="who">ChatBridge:</span><br>
+    Language: Spanish (85%)<br>
+    In English: Hi, when will my order arrive? I've been waiting a week.<br>
+    Suggested reply: Hola, gracias por escribirnos. Ya revisamos tu caso y te
+    confirmamos enseguida. ¿Nos compartes tu número de pedido?</p>
+    <p><span class="who">Paid jobs:</span> send <code>hire: &lt;task&gt;</code> — the agent
+    requests 0.1 FET via the Agent Payment Protocol and delivers on payment.</p>
+  </div>
+
+  <a class="cta" href="https://asi1.ai">Chat with it on ASI:One</a>
+  <p class="sub" style="margin-top:18px">Built with the Fetch.ai uAgents Framework,
+  hosted on Agentverse with mailbox enabled.</p>
+</main>
+</body>
+</html>

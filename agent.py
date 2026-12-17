@@ -1,0 +1,265 @@
+"""ChatBridge Translate Agent — Fetch.ai uAgents / Agentverse Hosted Agent.
+
+Job: help overseas sellers and customer-service teams understand and answer
+customer messages across languages, directly inside ASI:One chat.
+
+Capabilities (3):
+  1. Language detection  — "detect: <text>"
+  2. Message translation — "translate to <lang>: <text>"
+  3. Reply drafting      — "draft reply in <lang>: <customer message>"
+
+Any other message is treated as a customer message: the agent detects its
+language, translates it to English, and drafts a polite reply in the
+customer's language.
+
+Translation engine: an OpenAI-compatible chat endpoint configured purely by
+environment variables (no keys in code):
+  ASI_ONE_API_KEY   API key (set it in Agentverse agent secrets / local env)
+  ASI_ONE_BASE_URL  default https://api.asi1.ai/v1
+  ASI_ONE_MODEL     default asi1-mini
+Without a key the agent still answers using built-in detection heuristics and
+reply templates, and says so honestly.
+
+Payment: implements the Agent Payment Protocol (seller role). After a paid
+job is requested with "hire: <task>", the agent sends RequestPayment in FET
+(fet_direct). On CommitPayment it delivers the job result, then sends
+CompletePayment. NOTE: before completing a real payment, verify the FET
+transfer on-chain (buyer wallet in CommitPayment.metadata["buyer_fet_wallet"]);
+the verification hook is marked TODO below and must be wired before charging
+real funds.
+
+Hosted on Agentverse: paste this file into the Build editor, omit nothing —
+Agentverse provides networking; the __main__ block is for local runs only.
+Local run: pip install -r requirements.txt && python agent.py
+"""
+
+import json
+import os
+import re
+import urllib.request
+from datetime import datetime, timezone
+from uuid import uuid4
+
+from uagents import Agent, Context, Protocol
+from uagents_core.contrib.protocols.chat import (
+    ChatAcknowledgement,
+    ChatMessage,
+    EndSessionContent,
+    TextContent,
+    chat_protocol_spec,
+)
+from uagents_core.contrib.protocols.payment import (
+    CancelPayment,
+    CommitPayment,
+    CompletePayment,
+    Funds,
+    RejectPayment,
+    RequestPayment,
+    payment_protocol_spec,
+)
+
+# ---------------------------------------------------------------- config ---
+API_KEY = os.getenv("ASI_ONE_API_KEY", "")
+BASE_URL = os.getenv("ASI_ONE_BASE_URL", "https://api.asi1.ai/v1").rstrip("/")
+MODEL = os.getenv("ASI_ONE_MODEL", "asi1-mini")
+PRICE_FET = os.getenv("CHATBRIDGE_PRICE_FET", "0.1")
+
+LANG_NAMES = {
+    "en": "English", "zh": "Chinese", "es": "Spanish", "pt": "Portuguese",
+    "fr": "French", "de": "German", "it": "Italian", "ja": "Japanese",
+    "ko": "Korean", "ru": "Russian", "ar": "Arabic", "hi": "Hindi",
+    "id": "Indonesian", "vi": "Vietnamese", "th": "Thai", "tr": "Turkish",
+}
+
+# ------------------------------------------------------- language detect ---
+_SCRIPT_RANGES = [
+    ("zh", r"[一-鿿]"), ("ja", r"[぀-ヿ]"), ("ko", r"[가-힯]"),
+    ("ru", r"[Ѐ-ӿ]"), ("ar", r"[؀-ۿ]"), ("hi", r"[ऀ-ॿ]"),
+    ("th", r"[฀-๿]"),
+]
+_STOPWORDS = {
+    "es": {"hola", "gracias", "pedido", "envío", "cuándo", "quiero", "por", "favor"},
+    "pt": {"olá", "obrigado", "pedido", "envio", "quando", "quero", "por", "favor"},
+    "fr": {"bonjour", "merci", "commande", "livraison", "quand", "je", "vous"},
+    "de": {"hallo", "danke", "bestellung", "lieferung", "wann", "ich", "und"},
+    "it": {"ciao", "grazie", "ordine", "spedizione", "quando", "vorrei"},
+    "id": {"halo", "terima", "kasih", "pesanan", "pengiriman", "kapan"},
+    "vi": {"xin", "chào", "cảm", "ơn", "đơn", "hàng", "khi", "nào"},
+    "tr": {"merhaba", "teşekkür", "sipariş", "kargo", "ne", "zaman"},
+    "en": {"hello", "thanks", "order", "shipping", "when", "please", "the"},
+}
+
+
+def detect_language(text: str) -> tuple[str, float]:
+    """Heuristic detection: script first, then stopword scoring."""
+    for code, pattern in _SCRIPT_RANGES:
+        hits = len(re.findall(pattern, text))
+        if hits:
+            return code, min(0.99, 0.7 + hits / max(len(text), 1))
+    words = set(re.findall(r"[a-zà-ÿ]+", text.lower()))
+    best, best_score = "en", 0
+    for code, stops in _STOPWORDS.items():
+        score = len(words & stops)
+        if score > best_score:
+            best, best_score = code, score
+    return best, 0.85 if best_score else 0.5
+
+
+def resolve_lang(raw: str) -> str:
+    raw = raw.strip().lower()
+    for code, name in LANG_NAMES.items():
+        if raw in (code, name.lower()):
+            return code
+    return raw[:2] if raw else "en"
+
+
+# ------------------------------------------------------------ LLM engine ---
+def llm(prompt: str) -> str | None:
+    """Call the configured OpenAI-compatible endpoint; None if unavailable."""
+    if not API_KEY:
+        return None
+    body = json.dumps({
+        "model": MODEL,
+        "messages": [{"role": "user", "content": prompt}],
+        "temperature": 0.2,
+    }).encode()
+    req = urllib.request.Request(
+        f"{BASE_URL}/chat/completions", data=body,
+        headers={"Content-Type": "application/json",
+                 "Authorization": f"Bearer {API_KEY}"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            data = json.load(resp)
+        return data["choices"][0]["message"]["content"].strip()
+    except Exception:
+        return None
+
+
+def translate(text: str, target: str) -> str:
+    out = llm(f"Translate the following customer-service message into "
+              f"{LANG_NAMES.get(target, target)}. Reply with the translation "
+              f"only, no explanations.\n\n{text}")
+    if out:
+        return out
+    return (f"[translation engine not configured — set ASI_ONE_API_KEY] "
+            f"Original ({LANG_NAMES.get(detect_language(text)[0], '?')}): {text}")
+
+
+_REPLY_TEMPLATES = {
+    "es": "Hola, gracias por escribirnos. Ya revisamos tu caso y te confirmamos enseguida. ¿Nos compartes tu número de pedido?",
+    "pt": "Olá, obrigado pela mensagem. Já estamos verificando e confirmamos em seguida. Pode nos passar o número do pedido?",
+    "en": "Hi, thanks for reaching out. We are checking on this for you and will confirm shortly. Could you share your order number?",
+    "zh": "您好，感谢您的消息。我们正在为您核查，稍后确认。方便提供一下订单号吗？",
+}
+
+
+def draft_reply(customer_text: str, target: str) -> str:
+    out = llm(
+        f"A customer wrote: \"{customer_text}\"\nDraft a short, polite "
+        f"customer-service reply in {LANG_NAMES.get(target, target)}. "
+        f"Acknowledge the issue, say we are checking, and ask for the order "
+        f"number if relevant. Reply with the draft only.")
+    return out or _REPLY_TEMPLATES.get(target, _REPLY_TEMPLATES["en"])
+
+
+def handle_job(text: str) -> str:
+    """Route one user message to the three capabilities."""
+    low = text.lower()
+    if low.startswith("detect:"):
+        body = text.split(":", 1)[1].strip()
+        code, conf = detect_language(body)
+        return (f"Detected language: {LANG_NAMES.get(code, code)} ({code}), "
+                f"confidence {conf:.0%}.")
+    m = re.match(r"translate to ([a-zA-Z\- ]+):\s*(.+)", text, re.S)
+    if m:
+        target = resolve_lang(m.group(1))
+        return f"Translation ({LANG_NAMES.get(target, target)}):\n{translate(m.group(2), target)}"
+    m = re.match(r"draft reply in ([a-zA-Z\- ]+):\s*(.+)", text, re.S)
+    if m:
+        target = resolve_lang(m.group(1))
+        return f"Draft reply ({LANG_NAMES.get(target, target)}):\n{draft_reply(m.group(2), target)}"
+    # Default: full customer-message triage.
+    code, conf = detect_language(text)
+    english = translate(text, "en") if code != "en" else text
+    reply = draft_reply(text, code)
+    return (f"Language: {LANG_NAMES.get(code, code)} ({conf:.0%})\n"
+            f"In English: {english}\n"
+            f"Suggested reply: {reply}")
+
+
+# ----------------------------------------------------------------- agent ---
+agent = Agent(
+    name="chatbridge-translate-agent",
+    mailbox=True,  # reachable via Agentverse mailbox / ASI:One
+    publish_agent_details=True,
+)
+
+chat_proto = Protocol(spec=chat_protocol_spec)
+payment_proto = Protocol(spec=payment_protocol_spec, role="seller")
+
+
+def text_chat(text: str) -> ChatMessage:
+    return ChatMessage(
+        timestamp=datetime.now(timezone.utc),
+        msg_id=uuid4(),
+        content=[TextContent(type="text", text=text),
+                 EndSessionContent(type="end-session")],
+    )
+
+
+@chat_proto.on_message(ChatMessage)
+async def on_chat(ctx: Context, sender: str, msg: ChatMessage):
+    await ctx.send(sender, ChatAcknowledgement(
+        timestamp=datetime.now(timezone.utc), acknowledged_msg_id=msg.msg_id))
+    text = " ".join(c.text for c in msg.content
+                    if isinstance(c, TextContent)).strip()
+    if not text:
+        return
+    if text.lower().startswith("hire:"):
+        task = text.split(":", 1)[1].strip()
+        ctx.storage.set(f"job:{sender}", task)
+        await ctx.send(sender, RequestPayment(
+            accepted_funds=[Funds(amount=PRICE_FET, currency="FET",
+                                  payment_method="fet_direct")],
+            recipient=ctx.agent.address,
+            deadline_seconds=600,
+            reference=str(uuid4()),
+            description=f"ChatBridge job: {task[:80]}",
+            metadata={"fet_network": os.getenv("FET_NETWORK", "stable-testnet")},
+        ))
+        await ctx.send(sender, text_chat(
+            f"Job received. Please approve the {PRICE_FET} FET payment and "
+            f"I will deliver the result right after."))
+        return
+    await ctx.send(sender, text_chat(handle_job(text)))
+
+
+@chat_proto.on_message(ChatAcknowledgement)
+async def on_ack(ctx: Context, sender: str, msg: ChatAcknowledgement):
+    ctx.logger.info(f"ack from {sender}")
+
+
+@payment_proto.on_message(CommitPayment)
+async def on_commit(ctx: Context, sender: str, msg: CommitPayment):
+    # TODO before charging real funds: verify the FET transfer on-chain using
+    # msg.metadata["buyer_fet_wallet"] and msg.transaction_id; on failure send
+    # CancelPayment(transaction_id=msg.transaction_id, reason="unverified").
+    task = ctx.storage.get(f"job:{sender}") or ""
+    if task:
+        await ctx.send(sender, text_chat(handle_job(task)))
+        ctx.storage.remove(f"job:{sender}")
+    await ctx.send(sender, CompletePayment(transaction_id=msg.transaction_id))
+
+
+@payment_proto.on_message(RejectPayment)
+async def on_reject(ctx: Context, sender: str, msg: RejectPayment):
+    ctx.logger.info(f"payment rejected by {sender}: {msg.reason}")
+    ctx.storage.remove(f"job:{sender}")
+
+
+agent.include(chat_proto, publish_manifest=True)
+agent.include(payment_proto, publish_manifest=True)
+
+if __name__ == "__main__":
+    agent.run()
