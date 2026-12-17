@@ -41,10 +41,9 @@ the agent delivers the finished job, then confirms with `CompletePayment`.
 
 ## Agent entry point
 
-- **ASI:One:** search for **ChatBridge Translate Agent** *(profile link to be
-  added after Agentverse publishing)*
-- **Agentverse:** *(hosted agent URL to be added after publishing)*
-- **Live demo:** *(public demo page URL to be added after static hosting)*
+- **ASI:One:** [ChatBridge Translate Agent](https://asi1.ai/ai/agent1q036rxmjkpj9fy98q9n06a06jmfwqyudeav7ys3u4fadxca3wxw5jc635ta)
+- **Live demo:** [lbingyi.github.io/chatbridge-translate-agent](https://lbingyi.github.io/chatbridge-translate-agent/)
+- **Demo video (48s):** [demo-video.mp4](https://github.com/Lbingyi/chatbridge-translate-agent/blob/main/demo-video.mp4)
 
 ## Run it yourself
 
