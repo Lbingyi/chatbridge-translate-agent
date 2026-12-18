@@ -136,14 +136,100 @@ def llm(prompt: str) -> str | None:
         return None
 
 
+# Built-in phrasebook: common support phrases translated offline, so the
+# agent still gives a real English translation when no API key is set.
+_PHRASEBOOK = {
+    "es": [("¿cuándo llega mi pedido", "when will my order arrive"),
+           ("cuándo llega mi pedido", "when will my order arrive"),
+           ("llevo una semana esperando", "I have been waiting a week"),
+           ("quiero un reembolso", "I want a refund"),
+           ("llegó dañado", "it arrived damaged"),
+           ("no ha llegado", "it has not arrived"),
+           ("hola", "hi"), ("gracias", "thank you"),
+           ("mi pedido", "my order"), ("por favor", "please")],
+    "pt": [("quando chega meu pedido", "when will my order arrive"),
+           ("estou esperando há uma semana", "I have been waiting a week"),
+           ("quero um reembolso", "I want a refund"),
+           ("chegou danificado", "it arrived damaged"),
+           ("não chegou", "it has not arrived"),
+           ("olá", "hi"), ("obrigado", "thank you"),
+           ("meu pedido", "my order"), ("por favor", "please")],
+    "fr": [("quand arrivera ma commande", "when will my order arrive"),
+           ("je veux un remboursement", "I want a refund"),
+           ("bonjour", "hi"), ("merci", "thank you"),
+           ("ma commande", "my order")],
+    "de": [("wann kommt meine bestellung", "when will my order arrive"),
+           ("ich möchte eine rückerstattung", "I want a refund"),
+           ("hallo", "hi"), ("danke", "thank you"),
+           ("meine bestellung", "my order")],
+}
+
+
+def phrasebook_translate(text: str, source: str) -> str | None:
+    """Word-for-phrase offline translation; None if nothing matched."""
+    low = text.lower()
+    hits = [(src, dst) for src, dst in _PHRASEBOOK.get(source, [])
+            if src in low]
+    if not hits:
+        return None
+    out = low
+    for src, dst in sorted(hits, key=lambda h: -len(h[0])):
+        out = out.replace(src, dst)
+    out = re.sub(r"\s+", " ", out).strip(" ¿?¡!")
+    out = out.rstrip(".")
+    return out[:1].upper() + out[1:] + ("?" if "?" in text else ".")
+
+
 def translate(text: str, target: str) -> str:
     out = llm(f"Translate the following customer-service message into "
               f"{LANG_NAMES.get(target, target)}. Reply with the translation "
               f"only, no explanations.\n\n{text}")
     if out:
         return out
+    if target == "en":
+        offline = phrasebook_translate(text, detect_language(text)[0])
+        if offline:
+            return offline + "  [offline phrasebook — full translation needs ASI_ONE_API_KEY]"
     return (f"[translation engine not configured — set ASI_ONE_API_KEY] "
             f"Original ({LANG_NAMES.get(detect_language(text)[0], '?')}): {text}")
+
+
+# Intent-aware reply templates: the reply names the customer's actual issue
+# (shipping delay / refund / damage / price) instead of one generic line.
+_INTENTS = {
+    "shipping": ["cuándo llega", "quando chega", "no ha llegado", "não chegou",
+                 "envío", "envio", "esperando", "waiting", "arrive", "delivery",
+                 "quand arrivera", "wann kommt", "物流", "快递", "还没到"],
+    "refund": ["reembolso", "refund", "remboursement", "rückerstattung", "退款", "退货"],
+    "damaged": ["dañado", "danificado", "damaged", "roto", "quebrado", "坏了", "破损"],
+    "price": ["precio", "preço", "price", "cuesta", "custa", "多少钱", "价格"],
+}
+_INTENT_REPLIES = {
+    ("es", "shipping"): "Hola, sentimos la espera. Revisamos el envío de tu pedido ahora mismo y te confirmamos la fecha de entrega hoy. ¿Nos compartes tu número de pedido?",
+    ("es", "refund"): "Hola, sentimos el inconveniente. Podemos procesar tu reembolso en cuanto confirmemos el pedido. ¿Nos compartes tu número de pedido?",
+    ("es", "damaged"): "Hola, sentimos que haya llegado dañado. Te enviamos un reemplazo o el reembolso, como prefieras. ¿Nos compartes tu número de pedido y una foto del daño?",
+    ("es", "price"): "Hola, gracias por tu interés. Te confirmamos el precio final con envío incluido enseguida. ¿A qué ciudad sería la entrega?",
+    ("pt", "shipping"): "Olá, sentimos a espera. Vamos verificar o envio do seu pedido agora e confirmar a data de entrega hoje. Pode nos passar o número do pedido?",
+    ("pt", "refund"): "Olá, sentimos o inconveniente. Podemos processar seu reembolso assim que confirmarmos o pedido. Pode nos passar o número do pedido?",
+    ("pt", "damaged"): "Olá, sentimos que chegou danificado. Enviamos uma substituição ou o reembolso, como preferir. Pode nos passar o número do pedido e uma foto do dano?",
+    ("pt", "price"): "Olá, obrigado pelo interesse. Confirmamos o preço final com frete incluído em seguida. Para qual cidade seria a entrega?",
+    ("en", "shipping"): "Hi, sorry for the wait. We are checking your shipment right now and will confirm the delivery date today. Could you share your order number?",
+    ("en", "refund"): "Hi, sorry for the trouble. We can process your refund as soon as we confirm the order. Could you share your order number?",
+    ("en", "damaged"): "Hi, sorry it arrived damaged. We can send a replacement or a refund, whichever you prefer. Could you share your order number and a photo of the damage?",
+    ("en", "price"): "Hi, thanks for your interest. We will confirm the final price including shipping shortly. Which city would delivery be to?",
+    ("zh", "shipping"): "您好，很抱歉让您久等。我们马上核查物流，今天内确认送达日期。方便提供一下订单号吗？",
+    ("zh", "refund"): "您好，很抱歉给您添麻烦。确认订单后我们立即为您办理退款。方便提供一下订单号吗？",
+    ("zh", "damaged"): "您好，很抱歉商品破损。您可以选择补发或退款。方便提供订单号和破损照片吗？",
+    ("zh", "price"): "您好，感谢您的关注。我们马上确认含运费的最终价格。请问收货城市是哪里？",
+}
+
+
+def detect_intent(text: str) -> str | None:
+    low = text.lower()
+    for intent, keys in _INTENTS.items():
+        if any(k in low for k in keys):
+            return intent
+    return None
 
 
 _REPLY_TEMPLATES = {
@@ -160,7 +246,12 @@ def draft_reply(customer_text: str, target: str) -> str:
         f"customer-service reply in {LANG_NAMES.get(target, target)}. "
         f"Acknowledge the issue, say we are checking, and ask for the order "
         f"number if relevant. Reply with the draft only.")
-    return out or _REPLY_TEMPLATES.get(target, _REPLY_TEMPLATES["en"])
+    if out:
+        return out
+    intent = detect_intent(customer_text)
+    if intent and (target, intent) in _INTENT_REPLIES:
+        return _INTENT_REPLIES[(target, intent)]
+    return _REPLY_TEMPLATES.get(target, _REPLY_TEMPLATES["en"])
 
 
 def handle_job(text: str) -> str:

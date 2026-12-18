@@ -62,8 +62,12 @@ variables only — no keys in code:
 | `ASI_ONE_MODEL` | `asi1-mini` | Model name |
 | `CHATBRIDGE_PRICE_FET` | `0.1` | Price per hired job, in FET |
 
-Without a key the agent still detects languages and drafts template replies,
-and says honestly when the translation engine is not configured.
+Without a key the agent still detects languages, translates common support
+phrases offline (built-in phrasebook), and drafts intent-aware replies
+(shipping / refund / damage / price) in Spanish, Portuguese, English and
+Chinese — and says honestly when full translation needs a key.
+
+Note: sign in to ASI:One first, then open the agent link.
 
 Built with the Fetch.ai uAgents Framework (`uagents` 0.25.5), the Agent Chat
 Protocol 0.3.0, and the Agent Payment Protocol 0.1.0. Hosted on Agentverse
